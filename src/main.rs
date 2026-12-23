@@ -11,7 +11,7 @@ fn main() -> Result<()> {
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    io::{self, BufRead},
+    io::{self, BufRead, Read},
     net::SocketAddr,
     sync::{
         Mutex,
@@ -32,10 +32,20 @@ fn ask(host: SocketAddr, model: &str, prompt: &str) -> Result<String> {
         .ok_or(anyhow::anyhow!("missing response"))?
         .to_owned())
 }
-fn jobs(lines: impl Iterator<Item = io::Result<String>>) -> Result<VecDeque<(usize, String)>> {
+fn jobs(mut input: impl BufRead) -> Result<VecDeque<(usize, String)>> {
     let mut q = VecDeque::new();
-    for (i, l) in lines.enumerate() {
-        let s = l?;
+    for i in 0.. {
+        let mut s = String::new();
+        // Allow a full prompt plus CRLF, without waiting for EOF on oversized lines.
+        if (&mut input).take(8194).read_line(&mut s)? == 0 {
+            break;
+        }
+        if s.ends_with('\n') {
+            s.pop();
+            if s.ends_with('\r') {
+                s.pop();
+            }
+        }
         ensure!(i < 4096 && s.len() <= 8192, "batch limit exceeded");
         if !s.trim().is_empty() {
             q.push_back((i, s))
@@ -52,7 +62,7 @@ fn run(a: &[String]) -> Result<()> {
         .iter()
         .map(|h| h.parse::<SocketAddr>())
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let queue = jobs(io::stdin().lock().lines())?;
+    let queue = jobs(io::stdin().lock())?;
     ensure!(!queue.is_empty(), "no prompts");
     let q = &Mutex::new(queue);
     let fail = &AtomicBool::new(false);
@@ -83,13 +93,29 @@ fn run(a: &[String]) -> Result<()> {
 }
 #[test]
 fn preserves_ids() {
-    let q = jobs("\nabc\nxyz".as_bytes().lines()).unwrap();
+    let q = jobs("\nabc\nxyz".as_bytes()).unwrap();
     assert_eq!(q[0].0, 1);
     assert_eq!(q.len(), 2)
 }
 
 #[test]
 fn limits() {
-    assert!(jobs(std::iter::once(Ok("x".repeat(8193)))).is_err());
-    assert!(jobs((0..4097).map(|_| Ok("x".into()))).is_err())
+    assert!(jobs("x".repeat(8193).as_bytes()).is_err());
+    assert!(jobs("x\n".repeat(4097).as_bytes()).is_err())
+}
+
+#[test]
+fn stops_before_consuming_an_unbounded_line() {
+    let mut input = io::Cursor::new(vec![b'x'; 100_000]);
+    assert!(jobs(&mut input).is_err());
+    assert_eq!(input.position(), 8194);
+}
+#[test]
+fn accepts_full_length_crlf_and_unterminated_prompts() {
+    let prompt = "é".repeat(4096);
+    let data = format!("{prompt}\r\n{prompt}");
+    let q = jobs(data.as_bytes()).unwrap();
+    assert_eq!(q.len(), 2);
+    assert_eq!(q[0].1, prompt);
+    assert_eq!(q[1].1, prompt);
 }
