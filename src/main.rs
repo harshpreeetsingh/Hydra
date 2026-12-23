@@ -26,6 +26,7 @@ fn ask(host: SocketAddr, model: &str, prompt: &str) -> Result<String> {
             json!({"model":model,"prompt":prompt,"stream":false,"options":{"num_predict":128}}),
         )?
         .into_json()?;
+    ensure!(v["done"] == true, "incomplete model response");
     Ok(v["response"]
         .as_str()
         .ok_or(anyhow::anyhow!("missing response"))?
@@ -51,7 +52,9 @@ fn run(a: &[String]) -> Result<()> {
         .iter()
         .map(|h| h.parse::<SocketAddr>())
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let q = &Mutex::new(jobs(io::stdin().lock().lines())?);
+    let queue = jobs(io::stdin().lock().lines())?;
+    ensure!(!queue.is_empty(), "no prompts");
+    let q = &Mutex::new(queue);
     let fail = &AtomicBool::new(false);
     std::thread::scope(|s| {
         for host in hosts {
@@ -83,4 +86,10 @@ fn preserves_ids() {
     let q = jobs("\nabc\nxyz".as_bytes().lines()).unwrap();
     assert_eq!(q[0].0, 1);
     assert_eq!(q.len(), 2)
+}
+
+#[test]
+fn limits() {
+    assert!(jobs(std::iter::once(Ok("x".repeat(8193)))).is_err());
+    assert!(jobs((0..4097).map(|_| Ok("x".into()))).is_err())
 }
