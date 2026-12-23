@@ -1,0 +1,9 @@
+[package]
+name = "hydra"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow="1"
+serde_json="1"
+ureq={version="2",default-features=false,features=["json"]}
